@@ -80,6 +80,47 @@ async def test_full_pipeline_mock(client, outputs_root):
     assert (outputs_root / job_id / "leads.csv").exists()
 
 
+async def test_pipeline_m3_verify_query(client, outputs_root):
+    """Spec M3 query: '20 electricians in Dallas TX with 4.3+ rating and 25+ reviews'."""
+    r = await client.post(
+        "/api/v1/auth/register",
+        json={"email": "m3@example.com", "password": "supersecret", "name": "M"},
+    )
+    headers = {"Authorization": f"Bearer {r.json()['access_token']}"}
+
+    r = await client.post(
+        "/api/v1/jobs",
+        json={"query": "20 electricians in Dallas TX with 4.3+ rating and 25+ reviews"},
+        headers=headers,
+    )
+    assert r.status_code == 202, r.text
+    job_id = r.json()["id"]
+
+    await dispose_engine()
+    try:
+        await run_lead_job({}, job_id)
+    finally:
+        await dispose_engine()
+
+    r = await client.get(f"/api/v1/jobs/{job_id}", headers=headers)
+    body = r.json()
+    assert body["status"] == "succeeded", body
+
+    # plan captured the quality constraints from natural language
+    plan = body["query_plan"]
+    assert plan["count"] == 20
+    assert plan["filters"]["min_rating"] == 4.3
+    assert plan["filters"]["min_reviews"] == 25
+
+    # every delivered lead satisfies the exact thresholds
+    r = await client.get(f"/api/v1/jobs/{job_id}/leads", headers=headers)
+    leads = r.json()
+    assert leads, "pipeline should keep qualifying mock leads"
+    assert all(float(x["rating"]) >= 4.3 for x in leads)
+    assert all(x["reviews"] >= 25 for x in leads)
+    assert len(leads) <= 20
+
+
 async def test_pipeline_no_website_query(client, outputs_root):
     """DoD-style query: no_website plan filters mock places correctly."""
     r = await client.post(

@@ -110,7 +110,11 @@ data/outputs/{job_id}/   generated csv/xlsx (docker volume)
 
 - **M1** — repo skeleton, config, db + Alembic migration, auth, `/healthz`. ✅
 - **M2** — `POST /jobs` + ARQ enqueue + worker running all 6 stages (MOCK_LLM/MOCK_APIFY), status/leads/download. ✅
-- **M3** — real planner (LLM) + real Apify client.
+- **M3** — real planner (LLM) + real Apify client. ✅
+  (real HTTP paths covered by `httpx.MockTransport` tests; a live run needs
+  `LLM_API_KEY`/`APIFY_TOKEN` and outbound network — not available in this
+  sandbox. Query used for verification:
+  *"20 electricians in Dallas TX with 4.3+ rating and 25+ reviews"*.)
 - **M4** — verifier + normalizers fully implemented with unit tests.
 - **M5** — credits + Resend email + ruff + README (quickstart, curl, env docs).
 

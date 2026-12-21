@@ -15,7 +15,8 @@ from app.config import Settings
 from app.schemas import LeadQuery
 
 APIFY_BASE = "https://api.apify.com/v2"
-ACTOR = "compass/crawler-google-places"
+# canonical API form of actor id compass/crawler-google-places
+ACTOR = "compass~crawler-google-places"
 
 # placeMinimumStars enum -> value; choose largest <= min_rating.
 _STAR_STEPS = [
@@ -189,7 +190,7 @@ async def _fetch_items(dataset_id: str, settings: Settings) -> list[dict[str, An
 
 async def _real_run(plan: LeadQuery, settings: Settings) -> list[dict[str, Any]]:
     run_id = await _start_run(plan, settings)
-    deadline = asyncio.get_event_loop().time() + 600  # cap 10 minutes
+    deadline = asyncio.get_running_loop().time() + 600  # cap 10 minutes
     dataset_id: str | None = None
     while True:
         run = await _get_run(run_id, settings)
@@ -199,7 +200,7 @@ async def _real_run(plan: LeadQuery, settings: Settings) -> list[dict[str, Any]]
             break
         if status in ("FAILED", "ABORTED", "TIMED-OUT"):
             raise ApifyError(f"Apify run {status}")
-        if asyncio.get_event_loop().time() > deadline:
+        if asyncio.get_running_loop().time() > deadline:
             raise ApifyError("Apify run timed out (10 min)")
         await asyncio.sleep(3)
     if not dataset_id:

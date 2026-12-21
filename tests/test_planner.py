@@ -115,3 +115,40 @@ async def test_real_plan_requires_api_key(monkeypatch):
     settings = _settings(mock_llm=False, llm_api_key="")
     with pytest.raises(PlannerError):
         await plan_query("10 plumbers in Austin", settings)
+
+
+async def test_real_plan_http_request_shape(monkeypatch):
+    """The real LLM call must hit {base}/chat/completions with the spec payload."""
+    import httpx
+
+    settings = _settings(mock_llm=False, llm_base_url="http://llm.invalid/v1")
+    captured: dict = {}
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        captured["url"] = str(request.url)
+        captured["headers"] = dict(request.headers)
+        captured["body"] = json.loads(request.content)
+        content = json.dumps(VALID_PLAN)
+        return httpx.Response(
+            200, json={"choices": [{"message": {"content": content}}]}
+        )
+
+    real_client = httpx.AsyncClient
+
+    def factory(*args, **kwargs):
+        kwargs.pop("transport", None)
+        return real_client(transport=httpx.MockTransport(handler))
+
+    monkeypatch.setattr("app.services.planner.httpx.AsyncClient", factory)
+
+    plan = await plan_query("10 plumbers in Austin", settings)
+
+    assert captured["url"] == "http://llm.invalid/v1/chat/completions"
+    assert captured["headers"]["authorization"] == "Bearer test-key"
+    body = captured["body"]
+    assert body["model"] == settings.llm_model
+    assert body["temperature"] == 0
+    assert body["response_format"] == {"type": "json_object"}
+    assert body["messages"][0]["role"] == "system"
+    assert body["messages"][1]["content"] == "10 plumbers in Austin"
+    assert plan.location == "Austin, TX"
