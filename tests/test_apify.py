@@ -227,3 +227,47 @@ def test_mock_places_honours_no_website():
 async def test_run_apify_mock_flag_short_circuits(monkeypatch):
     places = await run_apify(_plan(), _settings(mock_apify=True))
     assert len(places) == 25
+
+
+async def test_run_apify_detailed_mock_metadata():
+    from app.services.apify import run_apify_detailed
+
+    places, meta = await run_apify_detailed(_plan(), _settings(mock_apify=True))
+    assert len(places) == 25
+    assert meta["status"] == "MOCK"
+    assert meta["cost"] == {}
+    # actor input (never contains the token) must match the spec body
+    assert meta["input"]["searchStringsArray"] == ["electrician"]
+    assert meta["input"]["maxCrawledPlacesPerSearch"] == 40
+
+
+async def test_run_apify_detailed_real_metadata(monkeypatch):
+    from app.services.apify import run_apify_detailed
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        if request.method == "POST":
+            return httpx.Response(201, json={"data": {"id": "r9"}})
+        if request.url.path == "/v2/actor-runs/r9":
+            return httpx.Response(
+                200,
+                json={
+                    "data": {
+                        "status": "SUCCEEDED",
+                        "defaultDatasetId": "d9",
+                        "usageTotalUsd": 0.045,
+                        "id": "r9",
+                    }
+                },
+            )
+        if request.url.path == "/v2/datasets/d9/items":
+            return httpx.Response(200, json=[{"placeId": "x"}])
+        return httpx.Response(404)
+
+    _install_transport(monkeypatch, handler)
+    places, meta = await run_apify_detailed(_plan(), _settings())
+    assert places == [{"placeId": "x"}]
+    assert meta["run_id"] == "r9"
+    assert meta["dataset_id"] == "d9"
+    assert meta["status"] == "SUCCEEDED"
+    assert meta["cost"] == {"usageTotalUsd": 0.045}
+    assert "token" not in str(meta).lower()

@@ -1,7 +1,10 @@
 """Stage 1: PLAN — natural-language query -> validated LeadQuery.
 
 Two paths:
-- MOCK_LLM: a heuristic canned plan derived from the query text (no network).
+- MOCK_LLM=1: deterministic RULE-BASED parser (regex extraction from the query
+  text; no network, no LLM call, no canned response — it parses whatever query
+  it is given). Used for the real-Apify integration test and labeled as
+  rule-based in its report.
 - real: OpenAI-compatible chat completions + Pydantic validation, retried once.
 """
 from __future__ import annotations
@@ -22,6 +25,27 @@ _REVIEWS_RE = re.compile(r"(\d{1,4})\s*\+?\s*(?:reviews?)", re.I)
 _LOCATION_RE = re.compile(
     r"\b(?:in|near|at)\s+([A-Za-z0-9 .,'-]+?)(?:\s+(?:without|with|that|which|and)\b|$)",
     re.I,
+)
+# "no website" intent in all supported phrasings
+_NO_WEBSITE_RE = re.compile(
+    r"without\s+(?:a\s+|any\s+)?website"
+    r"|do(?:es)?\s+not\s+have\s+(?:a\s+|any\s+)?website"
+    r"|don'?t\s+have\s+(?:a\s+|any\s+)?website"
+    r"|bina\s+website"
+    r"|(?:^|\s)no\s+website",
+    re.I,
+)
+_WITH_WEBSITE_RE = re.compile(r"\bwith\s+(?:a\s+)?website", re.I)
+# leading command/filler words stripped from search terms
+# ("Find 30 bakeries in ..." -> search term "bakeries", not "Find")
+_PLAN_STOPWORDS = frozenset(
+    {
+        "find", "get", "show", "list", "search", "return", "give", "need",
+        "want", "fetch", "lookup", "look", "please", "me", "i", "us", "the",
+        "a", "an", "my", "our", "to", "for", "all", "some", "any", "top",
+        "best", "good", "of", "and", "that", "which", "with", "without",
+        "in", "near", "around", "from", "one", "ones", "where", "what",
+    }
 )
 
 
@@ -45,9 +69,9 @@ def _mock_plan(raw: str) -> LeadQuery:
         location = lm.group(1).strip(" .,'-")
 
     no_website: bool | None = None
-    if re.search(r"without\s+(?:a\s+)?website|bina website|no website", low):
+    if _NO_WEBSITE_RE.search(low):
         no_website = True
-    elif re.search(r"with\s+(?:a\s+)?website", low):
+    elif _WITH_WEBSITE_RE.search(low):
         no_website = False
 
     min_rating = None
@@ -60,11 +84,18 @@ def _mock_plan(raw: str) -> LeadQuery:
     if vm:
         min_reviews = int(vm.group(1))
 
-    # business type = leading tokens before the location phrase (skip numbers)
-    head = text
-    if lm:
-        head = text[: lm.start()].strip()
+    # business type = leading tokens before the location phrase (skip numbers
+    # and leading command verbs like "Find" / "Show me the best")
+    head = text[: lm.start()] if lm else text
+    # drop trailing clauses: "that don't have a website", "with website", ...
+    for pat in (_NO_WEBSITE_RE, _WITH_WEBSITE_RE, re.compile(r"\b(?:that|which)\b", re.I)):
+        clause = pat.search(head)
+        if clause:
+            head = head[: clause.start()]
+    head = head.strip()
     tokens = [t for t in re.split(r"\s+", head) if t and not t.isdigit()]
+    while tokens and tokens[0].lower().strip(",.:;!?") in _PLAN_STOPWORDS:
+        tokens.pop(0)
     search_terms = tokens[-3:] if tokens else ["business"]
 
     return LeadQuery(

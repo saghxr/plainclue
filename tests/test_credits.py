@@ -37,7 +37,7 @@ async def test_refund_on_failed_job(client, monkeypatch):
     async def _boom(*_args, **_kwargs):
         raise ApifyError("apify down")
 
-    monkeypatch.setattr("app.worker.tasks.run_apify", _boom)
+    monkeypatch.setattr("app.worker.tasks.run_apify_detailed", _boom)
 
     await dispose_engine()
     try:

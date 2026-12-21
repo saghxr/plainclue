@@ -17,7 +17,7 @@ from app.config import get_settings
 from app.db import get_sessionmaker, init_db
 from app.models import Job, Lead, User
 from app.schemas import LeadQuery
-from app.services.apify import ApifyError, run_apify
+from app.services.apify import ApifyError, run_apify_detailed
 from app.services.credits import refund_credits
 from app.services.deliver import email_ready, write_outputs
 from app.services.filters import filter_places
@@ -45,6 +45,15 @@ def _set_stage(job: Job, stage: str, progress: int) -> None:
     job.progress = progress
 
 
+def _scrub(text: str) -> str:
+    """Remove configured secrets from any text headed for logs or job.error."""
+    s = get_settings()
+    for secret in (s.apify_token, s.llm_api_key, s.resend_api_key):
+        if secret and len(secret) >= 6:
+            text = text.replace(secret, "***")
+    return text
+
+
 async def _fail(session: AsyncSession, jid: uuid.UUID, user: User | None, error: str, log) -> None:
     """Persist a failed job and refund the held credits (rollback-safe)."""
     try:
@@ -53,7 +62,7 @@ async def _fail(session: AsyncSession, jid: uuid.UUID, user: User | None, error:
         if job is None:
             return
         job.status = "failed"
-        job.error = error[:2000]
+        job.error = _scrub(error)[:2000]
         job.finished_at = _now()
         await session.commit()
         if user is not None and job.cost_credits:
@@ -94,8 +103,8 @@ async def run_lead_job(ctx: dict, job_id: str) -> None:
             # ---- STAGE 2: SCRAPE ----
             _set_stage(job, "scraping", 20)
             await session.commit()
-            raw_places = await run_apify(plan, get_settings())
-            stats: dict = {"scraped": len(raw_places)}
+            raw_places, apify_meta = await run_apify_detailed(plan, get_settings())
+            stats: dict = {"scraped": len(raw_places), "apify": apify_meta}
             await session.commit()
 
             # ---- STAGE 3: FILTER ----
@@ -147,10 +156,10 @@ async def run_lead_job(ctx: dict, job_id: str) -> None:
                 await email_ready(user.email, job_id, get_settings())
 
         except (PlannerError, ApifyError) as exc:
-            log.error("job_failed_stage", error=str(exc))
+            log.error("job_failed_stage", error=_scrub(str(exc)))
             await _fail(session, jid, user, str(exc), log)
         except Exception as exc:  # noqa: BLE001
-            log.exception("job_failed", error=str(exc))
+            log.error("job_failed", error=_scrub(str(exc)), exc_info=True)
             await _fail(session, jid, user, str(exc), log)
 
     structlog.contextvars.clear_contextvars()

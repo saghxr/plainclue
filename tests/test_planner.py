@@ -55,6 +55,32 @@ async def test_mock_plan_with_website():
     assert plan.count == 12
 
 
+async def test_rule_based_plan_for_real_apify_test_query():
+    """The exact real-Apify test query must plan correctly without an LLM.
+
+    Rule-based path (MOCK_LLM=1): deterministic parsing, no OpenAI call.
+    """
+    plan = await plan_query(
+        "Find 30 bakeries in Lahore, Pakistan that do not have a website. "
+        "Return business name, phone number, Google rating, address, and "
+        "Google Maps URL.",
+        _settings(),
+    )
+    assert plan.search_terms == ["bakeries"]  # no command-verb junk ("Find")
+    assert plan.location == "Lahore, Pakistan"
+    assert plan.count == 30
+    assert plan.filters.no_website is True  # "do not have a website"
+    assert plan.filters.min_rating is None  # "Google rating" without threshold
+    assert plan.filters.min_reviews == 0
+
+
+async def test_rule_based_plan_relative_clause_before_location():
+    plan = await plan_query("5 stores that don't have a website in Multan", _settings())
+    assert plan.search_terms == ["stores"]
+    assert plan.location == "Multan"
+    assert plan.filters.no_website is True
+
+
 async def test_mock_plan_is_valid_leadquery():
     from app.schemas import LeadQuery
 

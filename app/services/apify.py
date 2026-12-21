@@ -142,6 +142,19 @@ def _auth_err(resp: httpx.Response) -> None:
         raise ApifyError(msg)
 
 
+def _raise_status(resp: httpx.Response, token: str) -> None:
+    """raise_for_status with the API token scrubbed out of the message.
+
+    Apify tokens travel as a query parameter, and httpx error messages embed
+    the full URL — secrets must never reach logs or job.error.
+    """
+    try:
+        resp.raise_for_status()
+    except httpx.HTTPStatusError as e:
+        msg = str(e).replace(token, "***") if token else str(e)
+        raise httpx.HTTPStatusError(msg, request=e.request, response=e.response) from None
+
+
 @retry(
     retry=retry_if_exception(_retryable),
     stop=stop_after_attempt(3),
@@ -153,9 +166,7 @@ async def _start_run(plan: LeadQuery, settings: Settings) -> str:
     async with httpx.AsyncClient(timeout=60) as client:
         resp = await client.post(url, json=_build_body(plan, settings))
         _auth_err(resp)
-        if resp.status_code >= 500:
-            resp.raise_for_status()
-        resp.raise_for_status()
+        _raise_status(resp, settings.apify_token)
         return resp.json()["data"]["id"]
 
 
@@ -170,7 +181,7 @@ async def _get_run(run_id: str, settings: Settings) -> dict[str, Any]:
     async with httpx.AsyncClient(timeout=30) as client:
         resp = await client.get(url)
         _auth_err(resp)
-        resp.raise_for_status()
+        _raise_status(resp, settings.apify_token)
         return resp.json()["data"]
 
 
@@ -184,14 +195,37 @@ async def _fetch_items(dataset_id: str, settings: Settings) -> list[dict[str, An
     url = f"{APIFY_BASE}/datasets/{dataset_id}/items?format=json&clean=true"
     async with httpx.AsyncClient(timeout=60) as client:
         resp = await client.get(url, headers={"Authorization": f"Bearer {settings.apify_token}"})
-        resp.raise_for_status()
+        _raise_status(resp, settings.apify_token)
         return resp.json()
 
 
-async def _real_run(plan: LeadQuery, settings: Settings) -> list[dict[str, Any]]:
+def _is_cost_key(key: str) -> bool:
+    low = key.lower()
+    return any(s in low for s in ("cost", "usage", "charge", "usd", "compute"))
+
+
+def _run_meta(plan: LeadQuery, settings: Settings, run: dict[str, Any]) -> dict[str, Any]:
+    """Run metadata for reporting: id, status, exact actor input, cost fields.
+
+    The input body never contains the token (it travels as a query param), and
+    cost keys are whatever the Apify run object exposes (usageTotalUsd etc.).
+    """
+    return {
+        "run_id": run.get("id"),
+        "dataset_id": run.get("defaultDatasetId"),
+        "status": run.get("status"),
+        "input": _build_body(plan, settings),
+        "cost": {k: v for k, v in run.items() if _is_cost_key(k)},
+    }
+
+
+async def _real_run(
+    plan: LeadQuery, settings: Settings
+) -> tuple[list[dict[str, Any]], dict[str, Any]]:
     run_id = await _start_run(plan, settings)
     deadline = asyncio.get_running_loop().time() + 600  # cap 10 minutes
     dataset_id: str | None = None
+    run: dict[str, Any] = {"id": run_id}
     while True:
         run = await _get_run(run_id, settings)
         status = run.get("status")
@@ -205,12 +239,33 @@ async def _real_run(plan: LeadQuery, settings: Settings) -> list[dict[str, Any]]
         await asyncio.sleep(3)
     if not dataset_id:
         raise ApifyError("Apify run succeeded but produced no dataset")
-    return await _fetch_items(dataset_id, settings)
+    items = await _fetch_items(dataset_id, settings)
+    return items, _run_meta(plan, settings, run)
+
+
+async def run_apify_detailed(
+    plan: LeadQuery, settings: Settings
+) -> tuple[list[dict[str, Any]], dict[str, Any]]:
+    """Like run_apify but also returns run metadata (id/status/input/cost)."""
+    if settings.mock_apify:
+        return _mock_places(plan), {
+            "run_id": None,
+            "dataset_id": None,
+            "status": "MOCK",
+            "input": _build_body(plan, settings),
+            "cost": {},
+        }
+    if not settings.apify_token:
+        raise ApifyError("APIFY_TOKEN is not configured; set MOCK_APIFY=1 or provide a token")
+    try:
+        return await _real_run(plan, settings)
+    except ApifyError:
+        raise
+    except httpx.HTTPError as exc:
+        # network/TLS/timeout after tenacity retries — classify for the job stage
+        raise ApifyError(f"Apify request failed: {exc}") from exc
 
 
 async def run_apify(plan: LeadQuery, settings: Settings) -> list[dict[str, Any]]:
-    if settings.mock_apify:
-        return _mock_places(plan)
-    if not settings.apify_token:
-        raise ApifyError("APIFY_TOKEN is not configured; set MOCK_APIFY=1 or provide a token")
-    return await _real_run(plan, settings)
+    places, _meta = await run_apify_detailed(plan, settings)
+    return places

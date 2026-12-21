@@ -123,4 +123,5 @@ def filter_places(
     stats["scraped"] = len(places)
     stats["after_closed"] = len(places) - closed
     stats["after_filter"] = len(deduped)
+    stats["dedupe_removed"] = len(out) - len(deduped)
     return deduped

@@ -94,8 +94,9 @@ def test_user_categories_exclude():
 
 
 def test_dedupe_by_place_id():
-    out, _ = _run([_place("dup"), _place("dup", title="Other")])
+    out, stats = _run([_place("dup"), _place("dup", title="Other")])
     assert len(out) == 1
+    assert stats["dedupe_removed"] == 1
 
 
 def test_dedupe_by_website_domain():

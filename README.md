@@ -77,8 +77,34 @@ export DATABASE_URL=sqlite+aiosqlite:///./devclue.db MOCK_LLM=1 MOCK_APIFY=1 APP
 alembic upgrade head                 # create tables
 uvicorn app.main:app --port 8000     # API
 arq app.worker.settings.WorkerSettings  # worker (needs REDIS_URL reachable)
-ruff check . && pytest               # lint + tests (106 pass)
+ruff check . && pytest               # lint + tests (112 pass)
 ```
+
+## Real Apify integration test
+
+`scripts/test_real_apify.py` runs the **entire pipeline against a real Apify
+account** — query planning → Apify discovery (`compass/crawler-google-places`)
+→ normalization → filtering → website verification → scoring → CSV/XLSX
+delivery — using the spec endpoint (`POST /api/v1/jobs`) end to end.
+
+```bash
+APIFY_TOKEN=apify_api_... python scripts/test_real_apify.py
+# options: --json report.json   --no-attempt (config check only)
+```
+
+* **Planner:** rule-based (deterministic parsing, `MOCK_LLM` is forced on by
+  the script) — clearly labelled in the report; no OpenAI key is required and
+  no mock LLM responses are used.
+* **Apify:** real account only — the script refuses to run with `MOCK_APIFY=1`.
+  The token comes from the `APIFY_TOKEN` environment variable, is never
+  printed, never written to the report, and is scrubbed from any error text.
+* **Failure behavior:** if the Apify call cannot complete, the job is marked
+  `failed`, the held credits are refunded (verified by the script), and the
+  exact network error plus a direct connectivity probe are recorded.
+* **Report:** prints the required summary (businesses discovered, qualified
+  leads, leads without websites, records with phone/email, duplicates removed,
+  Apify run id/dataset/status/cost, errors) and writes the full JSON to
+  `data/real_apify_report.json` (git-ignored).
 
 ## Configuration
 
