@@ -22,7 +22,8 @@ DEFAULT_EXCLUDES = [
 
 
 def _rating(place: dict) -> float | None:
-    for key in ("rating", "ratingValue"):
+    # compass/crawler-google-places emits `totalScore`; keep generic fallbacks
+    for key in ("totalScore", "rating", "ratingValue"):
         v = place.get(key)
         if isinstance(v, (int, float)):
             return float(v)

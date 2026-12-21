@@ -281,10 +281,15 @@ async def _verify_one(
     place: dict[str, Any], client: httpx.AsyncClient, settings: Settings
 ) -> dict[str, Any]:
     name = place.get("title") or place.get("name") or ""
-    rating = place.get("rating")
+    # compass/crawler-google-places field names, with generic fallbacks
+    rating = place.get("totalScore")
+    if rating is None:
+        rating = place.get("rating")
     reviews = place.get("reviewsCount") or place.get("reviews")
     website = place.get("website")
-    city = place.get("cityName") or city_from_address(place.get("address"))
+    city = place.get("city") or place.get("cityName") or city_from_address(
+        place.get("address")
+    )
     state = place.get("state")
 
     verification: dict[str, Any] = {"notes": []}
@@ -319,8 +324,9 @@ async def _verify_one(
         else:
             notes.append("recheck from browser")
 
-    # phone: prefer Google, fall back to page text
-    phone = normalize_phone(place.get("phone")) or page_phone
+    # phone: prefer Google (formatted, then E.164), fall back to page text
+    phone = normalize_phone(place.get("phone") or place.get("phoneUnformatted"))
+    phone = phone or page_phone
 
     # city fill
     if not city and place.get("location"):
@@ -332,7 +338,7 @@ async def _verify_one(
 
     verification["email"] = email
     verification["emails_extra"] = emails_extra
-    if place.get("phone"):
+    if place.get("phone") or place.get("phoneUnformatted"):
         verification["phone_source"] = "google"
     elif page_phone:
         verification["phone_source"] = "page"

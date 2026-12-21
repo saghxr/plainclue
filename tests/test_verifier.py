@@ -277,6 +277,31 @@ async def test_batch_survives_bad_lead(monkeypatch):
     assert all(o["verification"]["website_status"] for o in out)
 
 
+async def test_compass_output_field_names(monkeypatch):
+    """compass/crawler-google-places emits totalScore/city/phoneUnformatted."""
+    def handler(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(404)
+
+    _install(handler, monkeypatch)
+    place = _place(
+        website=None,
+        rating=None,
+        totalScore=4.6,
+        cityName=None,
+        city="Lahore",
+        phone=None,
+        phoneUnformatted="+92 42 111 222 333",
+        reviewsCount=57,
+    )
+    out = await verify_leads([place], _settings())
+    lead = out[0]
+    assert lead["rating"] == 4.6
+    assert lead["city"] == "Lahore"
+    assert lead["phone"] == "+9242111222333"
+    assert lead["reviews"] == 57
+    assert lead["verification"]["phone_source"] == "google"
+
+
 async def test_google_email_used_when_no_website_extraction(monkeypatch):
     def handler(request: httpx.Request) -> httpx.Response:
         return httpx.Response(404)

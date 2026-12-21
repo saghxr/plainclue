@@ -119,6 +119,18 @@ def test_min_rating_exact_enforcement():
     assert [p["placeId"] for p in out] == ["a"]
 
 
+def test_rating_reads_compass_total_score_field():
+    """Real actor emits `totalScore`, not `rating` — thresholds must still apply."""
+    plan = _plan(min_rating=4.0)
+    places = [
+        _place("a", rating=None, totalScore=4.4),
+        _place("b", rating=None, totalScore=3.2),
+        _place("c", rating=None),  # no rating anywhere
+    ]
+    out, _ = _run(places, plan)
+    assert [p["placeId"] for p in out] == ["a"]
+
+
 def test_min_reviews_exact_enforcement():
     plan = _plan(min_reviews=25)
     places = [
