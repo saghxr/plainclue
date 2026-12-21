@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import asyncio
 import re
+import ssl
 import time
 from typing import Any
 
@@ -75,6 +76,28 @@ def detect_quote_path(text: str, soup: BeautifulSoup | None = None) -> bool:
         for form in soup.find_all("form"):
             if FORM_SIGNAL_RE.search(form.get_text(" ")):
                 return True
+            # field names/labels: quote|estimate|appointment|book|schedule|...
+            for tag in form.find_all(["input", "textarea", "select", "button"]):
+                attrs = " ".join(
+                    str(tag.get(a, "")) for a in ("name", "id", "placeholder", "aria-label")
+                )
+                if FORM_SIGNAL_RE.search(attrs):
+                    return True
+    return False
+
+
+def _is_ssl_error(exc: BaseException) -> bool:
+    """httpx has no dedicated SSLError — SSL failures ride inside ConnectError."""
+    seen: set[int] = set()
+    cur: BaseException | None = exc
+    while cur is not None and id(cur) not in seen:
+        seen.add(id(cur))
+        if isinstance(cur, ssl.SSLError):
+            return True
+        lowered = str(cur).lower()
+        if "ssl" in lowered or "certificate" in lowered:
+            return True
+        cur = cur.__cause__ or cur.__context__
     return False
 
 
@@ -90,19 +113,13 @@ def _status_from_code(code: int) -> str:
 
 async def _fetch(client: httpx.AsyncClient, url: str, ua: str) -> tuple[int, str, str]:
     headers = {"User-Agent": ua, "Accept-Language": "en-US,en;q=0.9"}
-    try:
-        async with client.stream("GET", url, headers=headers, timeout=TIMEOUT) as resp:
-            chunks = b""
-            async for chunk in resp.aiter_bytes(8192):
-                chunks += chunk
-                if len(chunks) >= MAX_BYTES:
-                    break
-            return resp.status_code, chunks.decode("utf-8", "replace"), str(resp.url)
-    except httpx.TransportError:
-        raise
-    except Exception:
-        # SSL or other; let caller decide
-        raise
+    async with client.stream("GET", url, headers=headers, timeout=TIMEOUT) as resp:
+        chunks = b""
+        async for chunk in resp.aiter_bytes(8192):
+            chunks += chunk
+            if len(chunks) >= MAX_BYTES:
+                break
+        return resp.status_code, chunks.decode("utf-8", "replace"), str(resp.url)
 
 
 async def _try_website(client: httpx.AsyncClient, website: str) -> tuple[str, str, str]:
@@ -115,21 +132,26 @@ async def _try_website(client: httpx.AsyncClient, website: str) -> tuple[str, st
     last_exc: Exception | None = None
     for idx, url in enumerate(variants):
         ua = UA_DESKTOP if idx % 2 == 0 else UA_MOBILE
+        fetched: tuple[int, str, str] | None = None
         try:
-            code, html, final = await _fetch(client, url, ua)
-        except httpx.SSLError:
-            # retry once with verification disabled
-            try:
-                code, html, final = await _fetch_insecure(client, url, ua)
-            except Exception as e:  # noqa: BLE001
+            fetched = await _fetch(client, url, ua)
+        except httpx.HTTPError as e:
+            if _is_ssl_error(e):
+                # spec: verify=False fallback on SSLError
+                try:
+                    fetched = await _fetch_insecure(client, url, ua)
+                except Exception as e2:  # noqa: BLE001
+                    last_exc = e2
+                    continue
+            else:
                 last_exc = e
                 continue
-        except (httpx.ConnectError, httpx.ConnectTimeout, httpx.HTTPError) as e:
-            last_exc = e
-            continue
         except Exception as e:  # noqa: BLE001
             last_exc = e
             continue
+        if fetched is None:
+            continue
+        code, html, final = fetched
 
         if 200 <= code < 300:
             status = "LIVE" if idx == 0 else "LIVE_FIXED"
@@ -197,6 +219,8 @@ async def _parse_page(
         more = clean_emails(extract_emails(sub_html), domain=root_domain_of(sub))
         if more[0] and not emails[0]:
             emails = more
+        if more[0]:
+            combined_emails.append(more[0])
         combined_emails.extend(more[1])
         if detect_service_area(sub_text):
             signals["service_area"] = True
@@ -295,10 +319,8 @@ async def _verify_one(
         else:
             notes.append("recheck from browser")
 
-    # phone: prefer Google, fall back to page
+    # phone: prefer Google, fall back to page text
     phone = normalize_phone(place.get("phone")) or page_phone
-    if not phone and page_phone:
-        phone = page_phone
 
     # city fill
     if not city and place.get("location"):

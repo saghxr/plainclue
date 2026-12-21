@@ -10,14 +10,13 @@ from urllib.parse import urlparse
 # ---------------------------------------------------------------------------
 # Phone
 # ---------------------------------------------------------------------------
-_DIGITS = re.compile(r"\d")
-_PHONE_CHARS = re.compile(r"[^\d+]")
+_NON_DIGITS = re.compile(r"\D")
 
 
 def _strip_phone(raw: str) -> tuple[str, bool]:
-    """Return (digits_with_leading_plus, had_plus)."""
+    """Return (digits_only, had_plus)."""
     has_plus = "+" in raw
-    cleaned = _PHONE_CHARS.sub("", raw)
+    cleaned = _NON_DIGITS.sub("", raw)
     return cleaned, has_plus
 
 
@@ -100,6 +99,8 @@ def cfemail_decode(hex_blob: str) -> str:
     try:
         data = bytes.fromhex(hex_blob)
     except ValueError:
+        return ""
+    if not data:
         return ""
     key = data[0]
     return "".join(chr(b ^ key) for b in data[1:])
@@ -219,12 +220,13 @@ def website_variants(url: str | None) -> list[str]:
     def build(sch: str, h: str, pt: str = "") -> str:
         return f"{sch}://{h}{pt}".rstrip("/")
 
-    variants.append(build(scheme, host_no_www, path))  # as-is (no www)
     swapped = "https" if scheme == "http" else "http"
-    variants.append(build(swapped, host_no_www, path))  # scheme swap
-    variants.append(build(scheme, host_www, path))  # add www
-    variants.append(build(scheme, host_no_www))  # remove path / bare
-    variants.append(build(scheme, host_www))  # www bare
+    other_www = host_no_www if host.startswith("www.") else host_www
+    variants.append(build(scheme, host, path))  # as-is (original host+path)
+    variants.append(build(swapped, host, path))  # scheme swap
+    variants.append(build(scheme, other_www, path))  # add / remove www
+    variants.append(build(scheme, host_no_www))  # bare root (no www)
+    variants.append(build(scheme, host_www))  # bare root (www)
 
     # de-dup preserving order
     seen = set()
@@ -239,8 +241,11 @@ def website_variants(url: str | None) -> list[str]:
 def root_domain_of(url: str | None) -> str | None:
     if not url:
         return None
+    candidate = url.strip()
+    if not re.match(r"^[a-z][a-z0-9+.-]*://", candidate, re.I):
+        candidate = "https://" + candidate
     try:
-        host = urlparse(url).netloc.lower()
+        host = urlparse(candidate).netloc.lower()
     except ValueError:
         return None
     host = host.split("@")[-1].split(":")[0]

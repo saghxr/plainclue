@@ -115,7 +115,9 @@ data/outputs/{job_id}/   generated csv/xlsx (docker volume)
   `LLM_API_KEY`/`APIFY_TOKEN` and outbound network — not available in this
   sandbox. Query used for verification:
   *"20 electricians in Dallas TX with 4.3+ rating and 25+ reviews"*.)
-- **M4** — verifier + normalizers fully implemented with unit tests.
+- **M4** — verifier + normalizers fully implemented with unit tests. ✅
+  (phone/email-noise/url-variant/signal-regex units + classification,
+  subpage parsing, city fill; 102 tests total.)
 - **M5** — credits + Resend email + ruff + README (quickstart, curl, env docs).
 
 ## Decisions (spec ambiguities resolved)
