@@ -4,8 +4,9 @@ from __future__ import annotations
 import uuid
 from datetime import datetime
 from decimal import Decimal
+from typing import Literal
 
-from pydantic import BaseModel, ConfigDict, EmailStr, Field, model_validator
+from pydantic import BaseModel, ConfigDict, EmailStr, Field
 
 
 # ---------------------------------------------------------------------------
@@ -107,10 +108,4 @@ class LeadQuery(BaseModel):
     filters: LeadQueryFilters = Field(default_factory=LeadQueryFilters)
     fields: list[str] = Field(default_factory=list)
     count: int = Field(default=30, ge=1, le=200)
-    sort: str = Field(default="rating_desc")
-
-    @model_validator(mode="after")
-    def _check_sort(self) -> LeadQuery:
-        if self.sort not in {"rating_desc", "reviews_desc", "relevance"}:
-            self.sort = "rating_desc"
-        return self
+    sort: Literal["rating_desc", "reviews_desc", "relevance"] = "rating_desc"

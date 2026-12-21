@@ -9,6 +9,7 @@ from fastapi.middleware.cors import CORSMiddleware
 from sqlalchemy import text
 
 from app.api import auth as auth_router
+from app.api import jobs as jobs_router
 from app.config import get_settings
 from app.db import get_session, init_db
 from app.redis_client import redis_ping
@@ -54,6 +55,7 @@ def create_app() -> FastAPI:
     )
 
     app.include_router(auth_router.router, prefix="/api/v1")
+    app.include_router(jobs_router.router, prefix="/api/v1")
 
     @app.get("/api/v1/healthz", response_model=HealthOut, tags=["health"])
     @app.get("/healthz", response_model=HealthOut, tags=["health"], include_in_schema=False)

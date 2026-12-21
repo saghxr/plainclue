@@ -25,6 +25,10 @@ from sqlalchemy.orm import Mapped, mapped_column
 
 from app.db import Base
 
+# BIGSERIAL-style PKs: SQLite needs INTEGER PRIMARY KEY to autoincrement,
+# Postgres gets BIGINT (real schema comes from the Alembic migration).
+_BIGINT_PK = BigInteger().with_variant(Integer, "sqlite")
+
 
 def _utcnow() -> datetime:
     return datetime.now(UTC)
@@ -65,7 +69,7 @@ class Job(Base):
 class Lead(Base):
     __tablename__ = "leads"
 
-    id: Mapped[int] = mapped_column(BigInteger, primary_key=True, autoincrement=True)
+    id: Mapped[int] = mapped_column(_BIGINT_PK, primary_key=True, autoincrement=True)
     job_id: Mapped[uuid.UUID] = mapped_column(
         ForeignKey("jobs.id", ondelete="CASCADE"), nullable=False
     )
@@ -91,7 +95,7 @@ class Lead(Base):
 class CreditLedger(Base):
     __tablename__ = "credits_ledger"
 
-    id: Mapped[int] = mapped_column(BigInteger, primary_key=True, autoincrement=True)
+    id: Mapped[int] = mapped_column(_BIGINT_PK, primary_key=True, autoincrement=True)
     user_id: Mapped[uuid.UUID] = mapped_column(
         ForeignKey("users.id", ondelete="CASCADE"), nullable=False, index=True
     )

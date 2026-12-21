@@ -109,7 +109,7 @@ data/outputs/{job_id}/   generated csv/xlsx (docker volume)
 ## Milestones
 
 - **M1** — repo skeleton, config, db + Alembic migration, auth, `/healthz`. ✅
-- **M2** — `POST /jobs` + ARQ enqueue + worker running all 6 stages (MOCK_LLM/MOCK_APIFY), status/leads/download.
+- **M2** — `POST /jobs` + ARQ enqueue + worker running all 6 stages (MOCK_LLM/MOCK_APIFY), status/leads/download. ✅
 - **M3** — real planner (LLM) + real Apify client.
 - **M4** — verifier + normalizers fully implemented with unit tests.
 - **M5** — credits + Resend email + ruff + README (quickstart, curl, env docs).
@@ -123,3 +123,19 @@ data/outputs/{job_id}/   generated csv/xlsx (docker volume)
 - **Health endpoint:** exposed at both `/api/v1/healthz` and `/healthz`.
 - **`/jobs` response:** uses 202 + `{id, status}` for the create endpoint.
 - **Alembic:** hand-authored initial migration kept in sync with `Base.metadata`.
+- **Job status vs stage:** `status` advances through the spec enum
+  (`queued|planning|scraping|processing|verifying|scoring|delivering|succeeded|failed`);
+  `stage` mirrors it while a job runs.
+- **Lead order:** the pipeline sorts/truncates by `plan.sort` (delivery order →
+  `position`), while `GET /leads` returns `score DESC` as the API contract states.
+  With the default `rating_desc` the two orders can differ; both are per spec.
+- **`emails_extra`** is stored as a JSON list (max 3) rather than a `"; "`-joined
+  string — friendlier for API consumers; nothing downstream parses it.
+- **Retry policy:** LLM, Apify and Resend calls retry 3× with exponential backoff
+  on timeouts/connection errors and 5xx only (429/401/402 fail fast). Website
+  probes in VERIFY are single-shot per URL variant — the 5 variants per site are
+  the bounded attempts, and retries would look unlike a real browser.
+- **arq ≥ 0.26:** worker settings are a plain class whose attributes map to
+  `arq.worker.Worker` kwargs (`arq app.worker.settings.WorkerSettings`).
+- **Redis down at enqueue:** the job is created `queued`, a warning is logged and
+  no extra endpoint is invented (spec forbids extra endpoints); ops can requeue.
