@@ -16,7 +16,7 @@ dependencies = [
     "alembic>=1.13",
     "asyncpg>=0.29",
     "aiosqlite>=0.20",
-    "arq>=0.13",
+    "arq>=0.26",
     "redis>=5.0",
     "httpx>=0.27",
     "beautifulsoup4>=4.12",
@@ -28,7 +28,6 @@ dependencies = [
     "python-multipart>=0.0.9",
     "structlog>=24.1",
     "tenacity>=8.4",
-    "resend>=0.8",
     "email-validator>=2.1",
 ]
 

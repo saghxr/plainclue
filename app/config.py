@@ -38,9 +38,10 @@ class Settings(BaseSettings):
     llm_api_key: str = ""
     llm_model: str = "gpt-4o-mini"
 
-    # Email (Resend, optional)
+    # Email (Resend, optional — feature off when key empty)
     resend_api_key: str = ""
-    from_email: str = "Leads <leads@plainclue.app>"
+    # plain address; delivery wraps it as "Leads <{FROM_EMAIL}>" per spec
+    from_email: str = "leads@plainclue.app"
 
     # CORS
     cors_origins: str = "*"

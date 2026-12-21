@@ -114,7 +114,7 @@ async def email_ready(user_email: str, job_id: str, settings: Settings) -> bool:
         return False
     url = f"/api/v1/jobs/{job_id}/download?format=xlsx"
     payload = {
-        "from": settings.from_email,
+        "from": f"Leads <{settings.from_email}>",
         "to": [user_email],
         "subject": "Your lead list is ready",
         "html": (

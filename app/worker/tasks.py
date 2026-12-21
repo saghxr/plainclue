@@ -138,7 +138,8 @@ async def run_lead_job(ctx: dict, job_id: str) -> None:
             out_dir = write_outputs(job_id, scored, get_settings())
             job.output_dir = out_dir
             job.status = "succeeded"
-            job.progress = 100
+            job.stage = "succeeded"  # full mirror on success; failures keep the
+            job.progress = 100        # last stage attempted for diagnosis
             job.finished_at = _now()
             await session.commit()
 

@@ -28,19 +28,44 @@ Client → FastAPI (auth, job create/status/download) → Postgres (users, jobs,
 ## Quickstart (Docker)
 
 ```bash
-cp .env.example .env      # fill in APP_SECRET, LLM_API_KEY, APIFY_TOKEN (or leave + use MOCK flags)
+cp .env.example .env
+# zero-key run: set MOCK_LLM=1 and MOCK_APIFY=1 in .env (everything else default)
 docker compose up --build
 ```
 
-Zero-key end-to-end run (no LLM/Apify needed):
+Services: API on `http://localhost:8000` (docs at `/docs`), worker, Postgres 16,
+Redis 7. The API runs `alembic upgrade head` on start; `./data` is mounted for
+generated files.
+
+### Full zero-key curl flow
 
 ```bash
-# in .env: MOCK_LLM=1 and MOCK_APIFY=1
-docker compose up --build
-curl -X POST localhost:8000/api/v1/auth/register -H 'content-type: application/json' \
-  -d '{"email":"you@example.com","password":"supersecret"}'   # grab access_token
-curl -X POST localhost:8000/api/v1/jobs -H "Authorization: Bearer $TOKEN" \
-  -H 'content-type: application/json' -d '{"query":"10 real estate businesses in Lahore without website"}'
+BASE=http://localhost:8000/api/v1
+
+# 1. register (or /auth/login) -> token
+curl -s -X POST $BASE/auth/register -H 'content-type: application/json' \
+  -d '{"email":"you@example.com","password":"supersecret","name":"You"}' | tee /tmp/reg.json
+TOKEN=$(python3 -c "import json;print(json.load(open('/tmp/reg.json'))['access_token'])")
+
+# 2. current user (credits start at 100)
+curl -s $BASE/me -H "Authorization: Bearer $TOKEN"
+
+# 3. create a job -> 202 {id, status:"queued"}
+curl -s -X POST $BASE/jobs -H "Authorization: Bearer $TOKEN" \
+  -H 'content-type: application/json' \
+  -d '{"query":"10 real estate businesses in Lahore without website"}' | tee /tmp/job.json
+JOBID=$(python3 -c "import json;print(json.load(open('/tmp/job.json'))['id'])")
+
+# 4. poll until status is "succeeded" (or "failed")
+watch -n2 "curl -s $BASE/jobs/$JOBID -H 'Authorization: Bearer $TOKEN'" 2>/dev/null \
+  || while true; do curl -s $BASE/jobs/$JOBID -H "Authorization: Bearer $TOKEN"; sleep 2; done
+
+# 5. leads (score DESC, paginated)
+curl -s "$BASE/jobs/$JOBID/leads?limit=50&offset=0" -H "Authorization: Bearer $TOKEN"
+
+# 6. download
+curl -s -o leads.xlsx "$BASE/jobs/$JOBID/download?format=xlsx" -H "Authorization: Bearer $TOKEN"
+curl -s -o leads.csv  "$BASE/jobs/$JOBID/download?format=csv"  -H "Authorization: Bearer $TOKEN"
 ```
 
 ## Local dev (no Docker)
@@ -48,18 +73,34 @@ curl -X POST localhost:8000/api/v1/jobs -H "Authorization: Bearer $TOKEN" \
 ```bash
 python3 -m venv .venv && . .venv/bin/activate
 pip install -e ".[dev]"
-export DATABASE_URL=sqlite+aiosqlite:///./devclue.db MOCK_LLM=1 MOCK_APIFY=1 APP_SECRET=dev
-# run postgres+redis (or use the sqlite + fake-redis path for tests)
-uvicorn app.main:app --port 8000
-pytest
+export DATABASE_URL=sqlite+aiosqlite:///./devclue.db MOCK_LLM=1 MOCK_APIFY=1 APP_SECRET=dev-secret-at-least-32-bytes-long
+alembic upgrade head                 # create tables
+uvicorn app.main:app --port 8000     # API
+arq app.worker.settings.WorkerSettings  # worker (needs REDIS_URL reachable)
+ruff check . && pytest               # lint + tests (106 pass)
 ```
 
 ## Configuration
 
-Every variable is documented in [`.env.example`](.env.example). Highlights:
-`APP_SECRET`, `DATABASE_URL`, `REDIS_URL`, `APIFY_TOKEN`, `APIFY_MAX_CHARGE_USD`,
-`LLM_BASE_URL/KEY/MODEL`, `RESEND_API_KEY`, `FROM_EMAIL`, `CORS_ORIGINS`,
-`MOCK_LLM`, `MOCK_APIFY`. Secrets are read only from the environment.
+Every variable is documented in [`.env.example`](.env.example); all of them:
+
+| Variable | Default | Purpose |
+| --- | --- | --- |
+| `APP_SECRET` | `change-me-in-production` | JWT signing secret — **change it** |
+| `DATABASE_URL` | `sqlite+aiosqlite:///./plainclue.db` | async DB URL; compose forces `postgresql+asyncpg://…@postgres…` |
+| `REDIS_URL` | `redis://localhost:6379/0` | ARQ queue (compose: `redis://redis:6379/0`) |
+| `CORS_ORIGINS` | `*` | comma-separated allowed origins |
+| `APIFY_TOKEN` | *(empty)* | Apify API token (required unless `MOCK_APIFY=1`) |
+| `APIFY_MAX_CHARGE_USD` | `2.0` | budget guard passed to the actor |
+| `LLM_BASE_URL` | `https://api.openai.com/v1` | OpenAI-compatible base URL |
+| `LLM_API_KEY` | *(empty)* | LLM key (required unless `MOCK_LLM=1`) |
+| `LLM_MODEL` | `gpt-4o-mini` | chat-completions model name |
+| `RESEND_API_KEY` | *(empty)* | enables the "your list is ready" email when set |
+| `FROM_EMAIL` | `leads@plainclue.app` | plain address; sent as `Leads <FROM_EMAIL>` |
+| `MOCK_LLM` | `0` | `1` → canned planner output, no LLM calls |
+| `MOCK_APIFY` | `0` | `1` → 25 generated fake places, no Apify calls |
+
+Secrets are read only from the environment and never logged.
 
 ## API (all under `/api/v1`, JWT Bearer except `auth` + `health`)
 
@@ -67,30 +108,51 @@ Every variable is documented in [`.env.example`](.env.example). Highlights:
 | --- | --- | --- | --- |
 | POST | `/auth/register` | – | Register → `{access_token, user}` |
 | POST | `/auth/login` | – | Login → `{access_token, user}` |
-| GET | `/me` | ✓ | Current user (email, credits) |
-| GET | `/healthz` | – | `{ok, db, redis}` |
-| POST | `/jobs` | ✓ | Create job from query text → 202 `{id, status}` |
-| GET | `/jobs` | ✓ | Own jobs (id, status, progress, stats) |
-| GET | `/jobs/{id}` | ✓ | Full job incl. stage/error/stats |
-| GET | `/jobs/{id}/leads` | ✓ | Leads ordered by score DESC |
+| GET | `/me` | ✓ | Current user (email, **credits**) |
+| GET | `/healthz` | – | `{ok, db, redis}` (also at `/api/v1/healthz`) |
+| POST | `/jobs` | ✓ | Create job from query text → **202** `{id, status}` |
+| GET | `/jobs` | ✓ | Own jobs (id, status, progress, stats, created_at) |
+| GET | `/jobs/{id}` | ✓ | Full job incl. stage, error, stats, query_plan |
+| GET | `/jobs/{id}/leads?limit=50&offset=0` | ✓ | Leads ordered by score DESC (owner only) |
 | GET | `/jobs/{id}/download?format=csv\|xlsx` | ✓ | File attachment (only when succeeded) |
+
+Notes:
+
+- `POST /jobs` validates `query` length (5..500 chars) → `422` otherwise.
+- Errors are always `{"detail": "..."}`. `401` invalid/missing token,
+  `404` not found **or not owned** (existence is never leaked across users),
+  `402 {"detail":{"error":"insufficient_credits"}}` when
+  `credits < min(plan.count, 200)`, `409` when downloading a job that is not
+  `succeeded`.
+- Job `status` moves through
+  `queued → planning → scraping → processing → verifying → scoring → delivering → succeeded|failed`.
+- **Credits:** signup grants 100; creating a job holds `min(count, 200)`
+  immediately (ledger `job_hold`) and refunds it in full if the job fails
+  (`job_refund`). `GET /me` shows the current balance.
 
 ### curl examples
 
 ```bash
-# register
-curl -s -X POST localhost:8000/api/v1/auth/register -H 'content-type: application/json' \
-  -d '{"email":"a@b.com","password":"supersecret","name":"A"}' | tee /tmp/reg.json
-TOKEN=$(python3 -c "import sys,json;print(json.load(open('/tmp/reg.json'))['access_token'])")
+BASE=http://localhost:8000/api/v1
+TOKEN=...   # from /auth/register or /auth/login
+
+# login
+curl -s -X POST $BASE/auth/login -H 'content-type: application/json' \
+  -d '{"email":"you@example.com","password":"supersecret"}'
 
 # create job
-curl -s -X POST localhost:8000/api/v1/jobs -H "Authorization: Bearer $TOKEN" \
-  -H 'content-type: application/json' -d '{"query":"20 electricians in Dallas TX with 4.3+ rating and 25+ reviews"}'
+curl -s -X POST $BASE/jobs -H "Authorization: Bearer $TOKEN" \
+  -H 'content-type: application/json' \
+  -d '{"query":"20 electricians in Dallas TX with 4.3+ rating and 25+ reviews"}'
 
-# poll + download
-curl -s localhost:8000/api/v1/jobs/$JOBID | python3 -m json.tool
-curl -s localhost:8000/api/v1/jobs/$JOBID/leads | python3 -m json.tool
-curl -s -o leads.xlsx "localhost:8000/api/v1/jobs/$JOBID/download?format=xlsx"
+# list own jobs
+curl -s $BASE/jobs -H "Authorization: Bearer $TOKEN"
+
+# job detail / leads / downloads
+curl -s $BASE/jobs/$JOBID -H "Authorization: Bearer $TOKEN"
+curl -s "$BASE/jobs/$JOBID/leads?limit=10&offset=0" -H "Authorization: Bearer $TOKEN"
+curl -s -o leads.csv  "$BASE/jobs/$JOBID/download?format=csv"  -H "Authorization: Bearer $TOKEN"
+curl -s -o leads.xlsx "$BASE/jobs/$JOBID/download?format=xlsx" -H "Authorization: Bearer $TOKEN"
 ```
 
 ## Project layout
@@ -100,9 +162,9 @@ app/
   config.py  db.py  models.py  schemas.py  auth.py  main.py
   api/        auth.py  jobs.py
   services/   planner, apify, filters, verifier, normalizers, scorer, deliver, credits
-  worker/     settings.py (ARQ)  tasks.py (run_lead_job)
-alembic/      migrations
-tests/        pytest
+  worker/     settings.py (ARQ)  enqueue.py  tasks.py (run_lead_job)
+alembic/      migrations (0001_initial: users, jobs, leads, credits_ledger)
+tests/        pytest (106 tests)
 data/outputs/{job_id}/   generated csv/xlsx (docker volume)
 ```
 
@@ -117,8 +179,8 @@ data/outputs/{job_id}/   generated csv/xlsx (docker volume)
   *"20 electricians in Dallas TX with 4.3+ rating and 25+ reviews"*.)
 - **M4** — verifier + normalizers fully implemented with unit tests. ✅
   (phone/email-noise/url-variant/signal-regex units + classification,
-  subpage parsing, city fill; 102 tests total.)
-- **M5** — credits + Resend email + ruff + README (quickstart, curl, env docs).
+  subpage parsing, city fill.)
+- **M5** — credits + Resend email + ruff + README (quickstart, curl, env docs). ✅
 
 ## Decisions (spec ambiguities resolved)
 
@@ -131,7 +193,7 @@ data/outputs/{job_id}/   generated csv/xlsx (docker volume)
 - **Alembic:** hand-authored initial migration kept in sync with `Base.metadata`.
 - **Job status vs stage:** `status` advances through the spec enum
   (`queued|planning|scraping|processing|verifying|scoring|delivering|succeeded|failed`);
-  `stage` mirrors it while a job runs.
+  `stage` mirrors it, and on failure stays at the stage that broke (diagnosis).
 - **Lead order:** the pipeline sorts/truncates by `plan.sort` (delivery order →
   `position`), while `GET /leads` returns `score DESC` as the API contract states.
   With the default `rating_desc` the two orders can differ; both are per spec.
@@ -145,3 +207,5 @@ data/outputs/{job_id}/   generated csv/xlsx (docker volume)
   `arq.worker.Worker` kwargs (`arq app.worker.settings.WorkerSettings`).
 - **Redis down at enqueue:** the job is created `queued`, a warning is logged and
   no extra endpoint is invented (spec forbids extra endpoints); ops can requeue.
+- **Nominatim:** only used when an address regex yields no city; calls are
+  serialized with a 1.1 s spacing (usage policy) and failures leave `city` empty.

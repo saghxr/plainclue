@@ -61,7 +61,12 @@ def upgrade() -> None:
 
     op.create_table(
         "leads",
-        sa.Column("id", sa.BigInteger(), autoincrement=True, nullable=False),
+        sa.Column(
+            "id",
+            sa.BigInteger().with_variant(sa.Integer(), "sqlite"),
+            autoincrement=True,
+            nullable=False,
+        ),
         sa.Column("job_id", sa.Uuid(), nullable=False),
         sa.Column("position", sa.Integer(), nullable=True),
         sa.Column("name", sa.String(), nullable=True),
@@ -83,7 +88,12 @@ def upgrade() -> None:
 
     op.create_table(
         "credits_ledger",
-        sa.Column("id", sa.BigInteger(), autoincrement=True, nullable=False),
+        sa.Column(
+            "id",
+            sa.BigInteger().with_variant(sa.Integer(), "sqlite"),
+            autoincrement=True,
+            nullable=False,
+        ),
         sa.Column("user_id", sa.Uuid(), nullable=False),
         sa.Column("delta", sa.Integer(), nullable=False),
         sa.Column("reason", sa.String(), nullable=False),
