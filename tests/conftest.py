@@ -20,6 +20,21 @@ from app.db import Base, get_session
 from app.main import create_app
 
 
+@pytest_asyncio.fixture(autouse=True)
+async def _enqueue_ok(monkeypatch):
+    """Tests exercise the API, not the queue: POST /jobs must not hit Redis.
+
+    The enqueue-failure path (503 + refund) has its own dedicated test which
+    re-patches the same target.
+    """
+    from app.api import jobs as jobs_api
+
+    async def _ok(*_args, **_kwargs) -> bool:
+        return True
+
+    monkeypatch.setattr(jobs_api, "enqueue_run_lead_job", _ok)
+
+
 @pytest_asyncio.fixture
 async def client(tmp_path):
     url = f"sqlite+aiosqlite:///{tmp_path / 'test.db'}"

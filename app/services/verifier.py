@@ -376,10 +376,10 @@ async def verify_leads(
                 # never let one bad lead kill the batch
                 return {
                     "name": p.get("title") or p.get("name"),
-                    "phone": normalize_phone(p.get("phone")),
-                    "rating": p.get("rating"),
+                    "phone": normalize_phone(p.get("phone") or p.get("phoneUnformatted")),
+                    "rating": p.get("rating") or p.get("totalScore"),
                     "reviews": p.get("reviewsCount"),
-                    "city": p.get("cityName"),
+                    "city": p.get("city") or p.get("cityName"),
                     "state": p.get("state"),
                     "website": p.get("website"),
                     "email": p.get("email"),

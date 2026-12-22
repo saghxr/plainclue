@@ -42,6 +42,8 @@ class Settings(BaseSettings):
     resend_api_key: str = ""
     # plain address; delivery wraps it as "Leads <{FROM_EMAIL}>" per spec
     from_email: str = "leads@plainclue.app"
+    # public origin for links inside notification emails ("" -> relative link)
+    public_base_url: str = ""
 
     # CORS
     cors_origins: str = "*"

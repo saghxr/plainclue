@@ -88,3 +88,21 @@ async def test_email_retries_5xx_then_succeeds(monkeypatch):
     ok = await email_ready("user@example.com", "j", _settings())
     assert ok is True
     assert calls["n"] == 3  # 3x bounded retry on 5xx
+
+
+async def test_email_link_is_absolute_when_public_base_url_set(monkeypatch):
+    captured: dict = {}
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        captured["json"] = json.loads(request.content)
+        return httpx.Response(200, json={"id": "email-1"})
+
+    _install(handler, monkeypatch)
+    ok = await email_ready(
+        "user@example.com",
+        "abc-123",
+        _settings(public_base_url="https://leads.example.com/"),
+    )
+    assert ok is True
+    href = 'href="https://leads.example.com/api/v1/jobs/abc-123/download?format=xlsx"'
+    assert href in captured["json"]["html"]

@@ -91,6 +91,16 @@ class Lead(Base):
         Index("ix_leads_job_id_score", "job_id", "score"),
     )
 
+    @property
+    def address(self) -> str | None:
+        """Street address from the raw Apify record (no extra column needed)."""
+        return (self.data or {}).get("address")
+
+    @property
+    def google_listing_url(self) -> str | None:
+        """Google Maps URL from the raw Apify record (`url` field)."""
+        return (self.data or {}).get("url")
+
 
 class CreditLedger(Base):
     __tablename__ = "credits_ledger"

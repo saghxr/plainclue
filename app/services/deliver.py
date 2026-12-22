@@ -8,9 +8,13 @@ from typing import Any
 import httpx
 from openpyxl import Workbook
 from openpyxl.styles import Alignment, Font, PatternFill
+from openpyxl.utils import get_column_letter
 from tenacity import retry, retry_if_exception, stop_after_attempt, wait_exponential
 
 from app.config import Settings
+
+# cells that would be evaluated as formulas by Excel/LibreOffice
+_FORMULA_PREFIXES = ("=", "+", "-", "@", "\t", "\r")
 
 
 def _retryable(exc: BaseException) -> bool:
@@ -37,22 +41,34 @@ COLUMNS = [
 ]
 
 
+def _safe_cell(value: Any) -> Any:
+    """Neutralize spreadsheet formula injection from scraped text.
+
+    Values starting with =, +, -, @, tab or CR would be executed by Excel /
+    LibreOffice when the file is opened; prefix them with a quote so they are
+    rendered as plain text. Numbers pass through untouched.
+    """
+    if isinstance(value, str) and value.startswith(_FORMULA_PREFIXES):
+        return "'" + value
+    return value
+
+
 def _row(lead: dict[str, Any], position: int) -> dict[str, Any]:
     verification = lead.get("verification") or {}
     notes = verification.get("notes") or []
     return {
         "position": position,
-        "name": lead.get("name") or "",
-        "phone": lead.get("phone") or "",
-        "email": lead.get("email") or "",
+        "name": _safe_cell(lead.get("name") or ""),
+        "phone": _safe_cell(lead.get("phone") or ""),
+        "email": _safe_cell(lead.get("email") or ""),
         "rating": lead.get("rating") if lead.get("rating") is not None else "",
         "reviews": lead.get("reviews") if lead.get("reviews") is not None else "",
-        "city": lead.get("city") or "",
-        "state": lead.get("state") or "",
-        "website": lead.get("website") or "",
+        "city": _safe_cell(lead.get("city") or ""),
+        "state": _safe_cell(lead.get("state") or ""),
+        "website": _safe_cell(lead.get("website") or ""),
         "website_status": verification.get("website_status", ""),
-        "verification_notes": "; ".join(notes),
-        "google_listing_url": lead.get("google_listing_url") or "",
+        "verification_notes": _safe_cell("; ".join(str(n) for n in notes)),
+        "google_listing_url": _safe_cell(lead.get("google_listing_url") or ""),
         "score": lead.get("score") if lead.get("score") is not None else "",
     }
 
@@ -86,7 +102,8 @@ def write_outputs(job_id: str, leads: list[dict[str, Any]], settings: Settings) 
     for r in rows:
         ws.append([r[c] for c in COLUMNS])
     ws.freeze_panes = "A2"
-    ws.auto_filter.ref = f"A1:{chr(64 + len(COLUMNS))}{len(rows) + 1}"
+    last_col = get_column_letter(len(COLUMNS))
+    ws.auto_filter.ref = f"A1:{last_col}{len(rows) + 1}"
     wb.save(xlsx_path)
 
     return out_dir
@@ -112,7 +129,9 @@ async def _post_resend(payload: dict, api_key: str) -> int:
 async def email_ready(user_email: str, job_id: str, settings: Settings) -> bool:
     if not settings.resend_api_key:
         return False
-    url = f"/api/v1/jobs/{job_id}/download?format=xlsx"
+    path = f"/api/v1/jobs/{job_id}/download?format=xlsx"
+    base = settings.public_base_url.rstrip("/")
+    url = f"{base}{path}" if base else path
     payload = {
         "from": f"Leads <{settings.from_email}>",
         "to": [user_email],

@@ -155,3 +155,57 @@ async def test_pipeline_no_website_query(client, outputs_root):
     leads = r.json()
     assert len(leads) == 10
     assert all(not x["website"] for x in leads)
+
+
+async def test_lead_exposes_address_and_maps_url(client, outputs_root):
+    """Lead API exposes address + Google Maps URL (spec-required fields)."""
+    r = await client.post(
+        "/api/v1/auth/register",
+        json={"email": "geo@example.com", "password": "supersecret", "name": "G"},
+    )
+    headers = {"Authorization": f"Bearer {r.json()['access_token']}"}
+    r = await client.post(
+        "/api/v1/jobs", json={"query": "5 cafes in Lahore"}, headers=headers
+    )
+    job_id = r.json()["id"]
+
+    await dispose_engine()
+    try:
+        await run_lead_job({}, job_id)
+    finally:
+        await dispose_engine()
+
+    r = await client.get(f"/api/v1/jobs/{job_id}/leads", headers=headers)
+    leads = r.json()
+    assert leads
+    first = leads[0]
+    assert first["address"]  # street address from the raw place record
+    assert first["google_listing_url"].startswith("https://www.google.com/maps/")
+
+
+async def test_rerun_of_terminal_job_is_idempotent(client, outputs_root):
+    """ARQ redelivery after success must not duplicate leads or reset state."""
+    r = await client.post(
+        "/api/v1/auth/register",
+        json={"email": "idem@example.com", "password": "supersecret", "name": "I"},
+    )
+    headers = {"Authorization": f"Bearer {r.json()['access_token']}"}
+    r = await client.post(
+        "/api/v1/jobs", json={"query": "5 cafes in Lahore"}, headers=headers
+    )
+    job_id = r.json()["id"]
+
+    await dispose_engine()
+    try:
+        await run_lead_job({}, job_id)
+        n_first = len(
+            (await client.get(f"/api/v1/jobs/{job_id}/leads", headers=headers)).json()
+        )
+        await run_lead_job({}, job_id)  # redelivery — must be a no-op
+    finally:
+        await dispose_engine()
+
+    r = await client.get(f"/api/v1/jobs/{job_id}/leads", headers=headers)
+    assert len(r.json()) == n_first
+    detail = await client.get(f"/api/v1/jobs/{job_id}", headers=headers)
+    assert detail.json()["status"] == "succeeded"

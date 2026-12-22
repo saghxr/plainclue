@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import os
 import uuid
+from datetime import UTC, datetime
 
 from fastapi import APIRouter, Depends, HTTPException, Query, status
 from fastapi.responses import FileResponse
@@ -14,7 +15,7 @@ from app.config import get_settings
 from app.db import get_session
 from app.models import Job, Lead, User
 from app.schemas import JobCreate, JobDetail, JobOut, LeadOut
-from app.services.credits import hold_credits
+from app.services.credits import hold_credits, refund_credits
 from app.services.planner import plan_query
 from app.worker.enqueue import enqueue_run_lead_job
 
@@ -71,7 +72,18 @@ async def create_job(
     await session.commit()
     await session.refresh(job)
 
-    await enqueue_run_lead_job(str(job.id), settings)
+    if not await enqueue_run_lead_job(str(job.id), settings):
+        # Queue unreachable: never accept a job that cannot run — refund the
+        # hold, mark the job failed, and tell the client to retry.
+        job.status = "failed"
+        job.error = "queue_unavailable: job was not accepted for processing"
+        job.finished_at = datetime.now(UTC)
+        await refund_credits(session, user, cost, job.id)
+        await session.commit()
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail={"error": "queue_unavailable"},
+        )
     return JobOut.model_validate(job)
 
 

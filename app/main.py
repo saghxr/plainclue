@@ -37,6 +37,17 @@ async def lifespan(app: FastAPI):
     settings = get_settings()
     init_db(settings)
     logger.info("startup", database_url=settings.database_url)
+    # production-safety guards: never run silently insecure or silently mocked
+    if settings.app_secret == "change-me-in-production":
+        logger.warning("insecure_default_app_secret", hint="set APP_SECRET")
+    if settings.mock_llm:
+        logger.warning("mock_llm_enabled", hint="rule-based planner; set MOCK_LLM=0 for OpenAI")
+    if settings.mock_apify:
+        logger.warning("mock_apify_enabled", hint="fake places; set MOCK_APIFY=0 for real Apify")
+    if not settings.mock_llm and not settings.llm_api_key:
+        logger.warning("llm_api_key_missing", hint="planning will fail until LLM_API_KEY is set")
+    if not settings.mock_apify and not settings.apify_token:
+        logger.warning("apify_token_missing", hint="scraping will fail until APIFY_TOKEN is set")
     yield
     # Engine disposal is handled at process exit; nothing to await here.
 

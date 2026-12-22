@@ -2,7 +2,8 @@
 
 PlainClue turns a natural-language lead request (e.g. *"30 bakeries in Lahore
 without a website, with phone and rating"*) into a verified, scored CSV/XLSX lead
-list. The backend plans the query with an LLM, scrapes Google Places via Apify,
+list. The backend plans the query with an LLM (or a deterministic rule-based
+parser when `MOCK_LLM=1`), scrapes Google Places via Apify,
 filters/dedupes, verifies each business website, scores the leads, and delivers
 the file.
 
@@ -17,7 +18,7 @@ Stack: **Python 3.12** · FastAPI · Pydantic v2 · PostgreSQL 16 + SQLAlchemy 2
 ```
 Client → FastAPI (auth, job create/status/download) → Postgres (users, jobs, leads, credits)
        → Redis/ARQ queue → Worker pipeline:
-  1. PLAN    NL query  → validated LeadQuery JSON (LLM)
+  1. PLAN    NL query  → validated LeadQuery JSON (LLM, or rule-based parser)
   2. SCRAPE  Apify actor run (async, polled) → raw places
   3. FILTER  category / closed / dedupe / min_rating / min_reviews
   4. VERIFY  fetch each website, extract emails/phones/signals, classify status
@@ -77,8 +78,56 @@ export DATABASE_URL=sqlite+aiosqlite:///./devclue.db MOCK_LLM=1 MOCK_APIFY=1 APP
 alembic upgrade head                 # create tables
 uvicorn app.main:app --port 8000     # API
 arq app.worker.settings.WorkerSettings  # worker (needs REDIS_URL reachable)
-ruff check . && pytest               # lint + tests (112 pass)
+ruff check . && pytest               # lint + tests (120 pass)
 ```
+
+## Deployment
+
+### Docker Compose (reference deployment)
+
+```bash
+cp .env.example .env
+# REQUIRED in production: set APP_SECRET to a long random value, and set
+# APIFY_TOKEN + LLM_API_KEY for real integrations (leave MOCK_*=0)
+docker compose up --build -d
+docker compose ps          # api healthcheck: /api/v1/healthz
+```
+
+* The API container runs `alembic upgrade head` before serving, so schema
+  migrations always match the code.
+* `api`, `worker`, `postgres` and `redis` all have `restart: unless-stopped`
+  and health checks; `./data` is bind-mounted for generated CSV/XLSX.
+* The API serves plain HTTP on :8000 — put a TLS-terminating reverse proxy
+  (Caddy/nginx/traefik) in front; uvicorn runs with `--proxy-headers` so
+  `X-Forwarded-*` is honoured.
+* Scale the stateless API with replicas; run at least one `worker` container
+  (ARQ picks jobs off Redis). Postgres/Redis are single-instance services.
+
+### Production checklist
+
+- [ ] `APP_SECRET` is a unique ≥32-byte random value (startup logs a warning
+      while the default is in use).
+- [ ] `CORS_ORIGINS` lists only your frontend origins (not `*`).
+- [ ] `MOCK_LLM=0` and `MOCK_APIFY=0` — production never serves mock data.
+- [ ] `APIFY_TOKEN` / `LLM_API_KEY` present as environment secrets (never in
+      git, never printed; errors are scrubbed before logging).
+- [ ] Postgres behind the compose network only; backups configured for `pgdata`.
+- [ ] TLS termination at the reverse proxy; HSTS optional at the proxy layer.
+
+## Integration credentials — verification status
+
+| Integration | Credential (env) | Code status | Live-verified? |
+| --- | --- | --- | --- |
+| OpenAI planning | `LLM_API_KEY` | implemented + tested against mocked HTTP | **No** — no live OpenAI call made from this environment |
+| Apify discovery | `APIFY_TOKEN` | implemented + tested against mocked HTTP; actor input/output schema matched against the published `compass/crawler-google-places` schema | **No** — sandbox egress to `api.apify.com` is blocked; run `scripts/test_real_apify.py` with your token to verify |
+| Resend email | `RESEND_API_KEY` | implemented + tested against mocked HTTP | **No** — no live send made |
+| Nominatim city fill | *(none, anonymous)* | implemented + unit-tested | Best-effort by design; failures leave `city` empty |
+| Website verification | *(none, direct HTTPS)* | implemented + unit-tested | Only reachable from your deployment's network |
+
+Without credentials the pipeline fails explicitly (`PlannerError` /
+`ApifyError` → job `failed` + refund) — there is **no silent mock fallback**
+in production mode. The rule-based planner is used only when `MOCK_LLM=1`
+is set deliberately (development / the integration harness).
 
 ## Real Apify integration test
 
@@ -123,10 +172,15 @@ Every variable is documented in [`.env.example`](.env.example); all of them:
 | `LLM_MODEL` | `gpt-4o-mini` | chat-completions model name |
 | `RESEND_API_KEY` | *(empty)* | enables the "your list is ready" email when set |
 | `FROM_EMAIL` | `leads@plainclue.app` | plain address; sent as `Leads <FROM_EMAIL>` |
-| `MOCK_LLM` | `0` | `1` → canned planner output, no LLM calls |
-| `MOCK_APIFY` | `0` | `1` → 25 generated fake places, no Apify calls |
+| `PUBLIC_BASE_URL` | *(empty)* | origin for links in notification emails (`""` → relative link) |
+| `DEBUG` | `0` | debug mode (leave off in production) |
+| `MOCK_LLM` | `0` | `1` → deterministic rule-based parser, no LLM calls (**dev only**) |
+| `MOCK_APIFY` | `0` | `1` → 25 generated fake places, no Apify calls (**dev only**) |
 
-Secrets are read only from the environment and never logged.
+Secrets are read only from the environment and never logged. In production
+leave both `MOCK_*` flags at `0`: with no `LLM_API_KEY` / `APIFY_TOKEN` the API
+fails jobs with an explicit error instead of silently falling back to mock data,
+and startup logs a warning for every missing credential.
 
 ## API (all under `/api/v1`, JWT Bearer except `auth` + `health`)
 
@@ -149,7 +203,10 @@ Notes:
   `404` not found **or not owned** (existence is never leaked across users),
   `402 {"detail":{"error":"insufficient_credits"}}` when
   `credits < min(plan.count, 200)`, `409` when downloading a job that is not
-  `succeeded`.
+  `succeeded`, `503 {"detail":{"error":"queue_unavailable"}}` when Redis is
+  down at job creation (the hold is refunded and the job is recorded `failed`).
+- Leads expose `address` and `google_listing_url` (Google Maps URL) alongside
+  the raw Apify record in `data`.
 - Job `status` moves through
   `queued → planning → scraping → processing → verifying → scoring → delivering → succeeded|failed`.
 - **Credits:** signup grants 100; creating a job holds `min(count, 200)`
@@ -190,7 +247,8 @@ app/
   services/   planner, apify, filters, verifier, normalizers, scorer, deliver, credits
   worker/     settings.py (ARQ)  enqueue.py  tasks.py (run_lead_job)
 alembic/      migrations (0001_initial: users, jobs, leads, credits_ledger)
-tests/        pytest (106 tests)
+tests/        pytest (120 tests)
+scripts/      test_real_apify.py (real-account integration harness)
 data/outputs/{job_id}/   generated csv/xlsx (docker volume)
 ```
 
@@ -207,6 +265,13 @@ data/outputs/{job_id}/   generated csv/xlsx (docker volume)
   (phone/email-noise/url-variant/signal-regex units + classification,
   subpage parsing, city fill.)
 - **M5** — credits + Resend email + ruff + README (quickstart, curl, env docs). ✅
+- **M6 (finalization)** — production hardening pass: enqueue failure →
+  `503` + refund, worker idempotency (ARQ redelivery), spreadsheet
+  formula-injection protection in CSV/XLSX, secret scrubbing in errors/logs,
+  startup credential warnings, `PUBLIC_BASE_URL` email links, lead
+  `address`/`google_listing_url` fields, email case normalization,
+  compose restart policies + proxy headers, real-Apify harness
+  (`scripts/test_real_apify.py`). ✅
 
 ## Decisions (spec ambiguities resolved)
 
@@ -231,7 +296,8 @@ data/outputs/{job_id}/   generated csv/xlsx (docker volume)
   the bounded attempts, and retries would look unlike a real browser.
 - **arq ≥ 0.26:** worker settings are a plain class whose attributes map to
   `arq.worker.Worker` kwargs (`arq app.worker.settings.WorkerSettings`).
-- **Redis down at enqueue:** the job is created `queued`, a warning is logged and
-  no extra endpoint is invented (spec forbids extra endpoints); ops can requeue.
+- **Redis down at enqueue:** the job is refused with `503 queue_unavailable`,
+  the credit hold is refunded and the job is recorded `failed` — a job that
+  cannot run is never silently accepted as `queued`.
 - **Nominatim:** only used when an address regex yields no city; calls are
   serialized with a 1.1 s spacing (usage policy) and failures leave `city` empty.

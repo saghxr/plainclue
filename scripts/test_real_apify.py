@@ -109,9 +109,16 @@ async def run() -> int:  # noqa: C901 — a linear report script, kept flat on p
 
     from fastapi.testclient import TestClient  # noqa: E402 — after env guards
 
+    from app.api import jobs as jobs_api  # noqa: E402
     from app.db import Base, init_db  # noqa: E402
     from app.main import create_app  # noqa: E402
     from app.worker import tasks as worker_tasks  # noqa: E402
+
+    # the harness runs the worker in-process (no Redis needed): skip the queue
+    async def _enqueue_local(*_args, **_kwargs) -> bool:
+        return True
+
+    jobs_api.enqueue_run_lead_job = _enqueue_local
 
     # create tables (production does this via `alembic upgrade head`)
     engine = init_db()

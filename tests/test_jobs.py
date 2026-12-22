@@ -145,3 +145,31 @@ async def test_download_format_validation(client):
     job_id = r.json()["id"]
     r2 = await client.get(f"/api/v1/jobs/{job_id}/download?format=pdf", headers=headers)
     assert r2.status_code == 422
+
+
+async def test_enqueue_failure_refunds_and_returns_503(client, monkeypatch):
+    """Queue unreachable -> job refused (503), hold refunded, job recorded failed."""
+    from app.api import jobs as jobs_api
+
+    async def _down(*_args, **_kwargs) -> bool:
+        return False
+
+    monkeypatch.setattr(jobs_api, "enqueue_run_lead_job", _down)
+
+    headers = await _register(client, "queue-down@example.com")
+    r = await client.post(
+        "/api/v1/jobs", json={"query": "10 cafes in Islamabad"}, headers=headers
+    )
+    assert r.status_code == 503, r.text
+    assert r.json()["detail"] == {"error": "queue_unavailable"}
+
+    # hold was refunded in full
+    me = await client.get("/api/v1/me", headers=headers)
+    assert me.json()["credits"] == 100
+
+    # the refused job is visible as failed (never silently queued)
+    r2 = await client.get("/api/v1/jobs", headers=headers)
+    jobs = r2.json()
+    assert jobs and jobs[0]["status"] == "failed"
+    detail = await client.get(f"/api/v1/jobs/{jobs[0]['id']}", headers=headers)
+    assert "queue_unavailable" in (detail.json().get("error") or "")

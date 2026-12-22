@@ -11,6 +11,7 @@ from datetime import UTC, datetime
 from decimal import Decimal
 
 import structlog
+from sqlalchemy import delete
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.config import get_settings
@@ -55,7 +56,7 @@ def _scrub(text: str) -> str:
 
 
 async def _fail(session: AsyncSession, jid: uuid.UUID, user: User | None, error: str, log) -> None:
-    """Persist a failed job and refund the held credits (rollback-safe)."""
+    """Persist a failed job, drop partial leads, refund held credits (rollback-safe)."""
     try:
         await session.rollback()
         job = await session.get(Job, jid)
@@ -64,6 +65,8 @@ async def _fail(session: AsyncSession, jid: uuid.UUID, user: User | None, error:
         job.status = "failed"
         job.error = _scrub(error)[:2000]
         job.finished_at = _now()
+        # a failed job must not expose leads (credits were refunded)
+        await session.execute(delete(Lead).where(Lead.job_id == jid))
         await session.commit()
         if user is not None and job.cost_credits:
             await refund_credits(session, user, job.cost_credits, jid)
@@ -83,6 +86,10 @@ async def run_lead_job(ctx: dict, job_id: str) -> None:
         job = await session.get(Job, jid)
         if job is None:
             log.error("job_not_found")
+            return
+        if job.status in ("succeeded", "failed"):
+            # idempotency guard: ARQ may redeliver after a crash/retry
+            log.info("job_already_terminal", status=job.status)
             return
         user = await session.get(User, job.user_id)
 
@@ -105,11 +112,13 @@ async def run_lead_job(ctx: dict, job_id: str) -> None:
             await session.commit()
             raw_places, apify_meta = await run_apify_detailed(plan, get_settings())
             stats: dict = {"scraped": len(raw_places), "apify": apify_meta}
+            job.stats = dict(stats)
             await session.commit()
 
             # ---- STAGE 3: FILTER ----
             _set_stage(job, "processing", 40)
             filtered = filter_places(raw_places, plan, stats)
+            job.stats = dict(stats)
             await session.commit()
 
             # ---- STAGE 4: VERIFY ----
@@ -121,6 +130,8 @@ async def run_lead_job(ctx: dict, job_id: str) -> None:
             _set_stage(job, "scoring", 80)
             scored, final_stats = score_and_sort(verified, plan)
             stats.update(final_stats)
+            # idempotent re-runs (ARQ redelivery) must not duplicate leads
+            await session.execute(delete(Lead).where(Lead.job_id == jid))
             for i, lead in enumerate(scored):
                 session.add(
                     Lead(
@@ -139,7 +150,7 @@ async def run_lead_job(ctx: dict, job_id: str) -> None:
                         score=_dec(lead.get("score")),
                     )
                 )
-            job.stats = stats
+            job.stats = dict(stats)
             await session.commit()
 
             # ---- STAGE 6: DELIVER ----

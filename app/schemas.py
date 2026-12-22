@@ -6,7 +6,11 @@ from datetime import datetime
 from decimal import Decimal
 from typing import Literal
 
-from pydantic import BaseModel, ConfigDict, EmailStr, Field
+from pydantic import BaseModel, ConfigDict, EmailStr, Field, field_validator
+
+
+def _lower_email(v):  # noqa: ANN001 — raw input, validated by EmailStr next
+    return v.lower() if isinstance(v, str) else v
 
 
 # ---------------------------------------------------------------------------
@@ -17,10 +21,20 @@ class RegisterRequest(BaseModel):
     password: str = Field(min_length=8, max_length=128)
     name: str | None = Field(default=None, max_length=200)
 
+    @field_validator("email", mode="before")
+    @classmethod
+    def _normalize_email(cls, v):
+        return _lower_email(v)
+
 
 class LoginRequest(BaseModel):
     email: EmailStr
     password: str
+
+    @field_validator("email", mode="before")
+    @classmethod
+    def _normalize_email(cls, v):
+        return _lower_email(v)
 
 
 class UserOut(BaseModel):
@@ -78,8 +92,10 @@ class LeadOut(BaseModel):
     reviews: int | None = None
     city: str | None = None
     state: str | None = None
+    address: str | None = None
     website: str | None = None
     email: str | None = None
+    google_listing_url: str | None = None
     data: dict
     verification: dict | None = None
     score: Decimal | None = None

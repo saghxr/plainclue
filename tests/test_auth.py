@@ -62,3 +62,19 @@ async def test_me_bad_token(client):
         "/api/v1/me", headers={"Authorization": "Bearer not-a-real-token"}
     )
     assert r.status_code == 401
+
+
+async def test_register_and_login_normalize_email_case(client):
+    """Emails are stored lowercase so mixed-case login always matches."""
+    r = await client.post(
+        "/api/v1/auth/register",
+        json={"email": "Mixed.Case@Example.COM", "password": "supersecret", "name": "M"},
+    )
+    assert r.status_code == 200, r.text
+    assert r.json()["user"]["email"] == "mixed.case@example.com"
+
+    r2 = await client.post(
+        "/api/v1/auth/login",
+        json={"email": "MIXED.case@example.com", "password": "supersecret"},
+    )
+    assert r2.status_code == 200, r2.text
