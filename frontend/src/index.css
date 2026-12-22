@@ -1,0 +1,108 @@
+@import 'tailwindcss';
+@import '@fontsource-variable/inter';
+@import '@fontsource-variable/plus-jakarta-sans';
+
+@theme {
+  --font-sans: 'Inter Variable', ui-sans-serif, system-ui, sans-serif;
+  --font-display:
+    'Plus Jakarta Sans Variable', 'Inter Variable', ui-sans-serif, system-ui, sans-serif;
+
+  /* Warm neutrals */
+  --color-canvas: #faf9f6;
+  --color-surface: #ffffff;
+  --color-subtle: #f4f2ec;
+  --color-line: #e9e6de;
+  --color-line-strong: #d9d5ca;
+  --color-ink: #1c1a16;
+  --color-ink-soft: #48443c;
+  --color-muted: #6e695f;
+
+  /* One accent */
+  --color-brand-50: #f5f3fe;
+  --color-brand-100: #ebe6fd;
+  --color-brand-200: #d8cefb;
+  --color-brand-300: #baa8f7;
+  --color-brand-400: #9679f1;
+  --color-brand-500: #7a56ec;
+  --color-brand-600: #6540e6;
+  --color-brand-700: #5531c7;
+  --color-brand-800: #4729a2;
+  --color-brand-900: #3b2583;
+
+  --shadow-card: 0 1px 2px rgb(28 26 22 / 0.05);
+  --shadow-pop: 0 16px 40px -12px rgb(28 26 22 / 0.22), 0 2px 8px rgb(28 26 22 / 0.06);
+
+  --animate-fade-in: fade-in 0.2s ease-out;
+  --animate-slide-in-right: slide-in-right 0.22s ease-out;
+  --animate-slide-in-left: slide-in-left 0.22s ease-out;
+  --animate-stripes: stripes 1.2s linear infinite;
+
+  @keyframes fade-in {
+    from {
+      opacity: 0;
+    }
+  }
+  @keyframes slide-in-right {
+    from {
+      transform: translateX(100%);
+    }
+  }
+  @keyframes slide-in-left {
+    from {
+      transform: translateX(-100%);
+    }
+  }
+  @keyframes stripes {
+    to {
+      background-position: 1rem 0;
+    }
+  }
+}
+
+@layer base {
+  body {
+    @apply bg-canvas text-ink font-sans antialiased;
+  }
+  h1 {
+    @apply font-display tracking-tight;
+  }
+  :focus-visible {
+    outline: 2px solid var(--color-brand-500);
+    outline-offset: 2px;
+  }
+  button:not(:disabled),
+  [role='button']:not(:disabled),
+  summary,
+  label[for],
+  select:not(:disabled) {
+    cursor: pointer;
+  }
+  ::selection {
+    background: var(--color-brand-200);
+  }
+}
+
+@utility progress-stripes {
+  background-image: linear-gradient(
+    45deg,
+    rgb(255 255 255 / 0.22) 25%,
+    transparent 25%,
+    transparent 50%,
+    rgb(255 255 255 / 0.22) 50%,
+    rgb(255 255 255 / 0.22) 75%,
+    transparent 75%,
+    transparent
+  );
+  background-size: 1rem 1rem;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+    scroll-behavior: auto !important;
+  }
+}
